@@ -45,7 +45,7 @@ import java.util.concurrent.Executors;
 final class WeatherPanel {
     private static final String MET = "https://api.data.gov.my/weather/forecast/";
     private static final String APIMS = "https://eqms.doe.gov.my/api3/publicmapproxy/PUBLIC_DISPLAY/"
-            + "CAQM_MCAQM_Current_Reading/MapServer/0/query?where=1%3D1&returnGeometry=false&f=json"
+            + "CAQM_MCAQM_Current_Reading/MapServer/0/query?returnGeometry=false&f=json"
             + "&outFields=STATION_ID,DATETIME,API,CLASS,PARAM_SYMBOL,LATITUDE,LONGITUDE,STATION_LOCATION,STATE_NAME";
     /** One station's readings over the last 24 hours (about 6 KB), for the trend. */
     private static final String APIMS_HOURLY = "https://eqms.doe.gov.my/api3/publicportalapims/apitablehourly?stationid=";
@@ -400,7 +400,7 @@ final class WeatherPanel {
         Handler main = new Handler(Looper.getMainLooper());
         NET.execute(() -> {
             if (places(app).isEmpty()) fetchPlaces(app);
-            if (stations(app).isEmpty()) fetchTo(app, APIMS, "stations.json");
+            if (stations(app).isEmpty()) fetchStations(app);
             main.post(done);
         });
     }
@@ -470,7 +470,7 @@ final class WeatherPanel {
                 fetchTo(ctx, MET + "?contains=" + p.id + "@location__location_id", f.getName());
             }
         }
-        if (stationsDue(ctx, now)) fetchTo(ctx, APIMS, "stations.json");
+        if (stationsDue(ctx, now)) fetchStations(ctx);
         if (now - file(ctx, "warnings.json").lastModified() > WARNINGS_EVERY_MS) fetchTo(ctx, WARNINGS, "warnings.json");
         Weather.Station s = station(ctx, stations(ctx));
         if (s != null) {
@@ -535,6 +535,72 @@ final class WeatherPanel {
     }
 
     /** Downloads to files/weather/{@code name}; a failure keeps the old file. */
+    /**
+     * The APIMS stations. The DOE gateway rejects "where" and fails a whole query when one object id
+     * doesn't exist, so ask for ids in small groups (one by one when a group fails) and merge them.
+     * A network error keeps the old cache.
+     */
+    private static void fetchStations(Context ctx) {
+        org.json.JSONArray all = new org.json.JSONArray();
+        try {
+            for (int s = 1; s <= 300; s += 10) {
+                StringBuilder ids = new StringBuilder();
+                for (int i = s; i < s + 10; i++) ids.append(i > s ? "," : "").append(i);
+                org.json.JSONArray got = stationRows(ids.toString());
+                if (got != null) {
+                    for (int k = 0; k < got.length(); k++) all.put(got.opt(k));
+                    continue;
+                }
+                int found = 0; // a group with a missing id: try its ids one by one
+                for (int i = s; i < s + 10; i++) {
+                    org.json.JSONArray one = stationRows(String.valueOf(i));
+                    if (one == null) continue;
+                    found++;
+                    for (int k = 0; k < one.length(); k++) all.put(one.opt(k));
+                }
+                if (found == 0) break; // past the last station
+            }
+            if (all.length() == 0) return;
+            File f = file(ctx, "stations.json");
+            File dir = f.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return;
+            File tmp = new File(f.getPath() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(new org.json.JSONObject().put("features", all).toString().getBytes("UTF-8"));
+            }
+            if (!tmp.renameTo(f)) throw new IOException("couldn't replace cache");
+        } catch (Exception e) {
+            android.util.Log.w("TvHome", "weather: stations.json failed: " + e);
+        }
+    }
+
+    /** Features for these object ids; null when the gateway answers "Failed to execute query" (an id is missing). */
+    private static org.json.JSONArray stationRows(String ids) throws IOException {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(APIMS + "&objectIds=" + ids).openConnection();
+            c.setConnectTimeout(15_000);
+            c.setReadTimeout(15_000);
+            c.setRequestProperty("User-Agent", Wallpapers.UA);
+            c.setRequestProperty("Accept", "application/json");
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            StringBuilder sb = new StringBuilder();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                char[] b = new char[8192];
+                for (int n; (n = r.read(b)) > 0; ) {
+                    sb.append(b, 0, n);
+                    if (sb.length() > MAX_BYTES) throw new IOException("too big");
+                }
+            }
+            return new org.json.JSONObject(sb.toString()).optJSONArray("features");
+        } catch (org.json.JSONException e) {
+            throw new IOException(e);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     private static void fetchTo(Context ctx, String url, String name) {
         File dir = new File(ctx.getFilesDir(), "weather");
         if (!dir.isDirectory() && !dir.mkdirs()) return;
