@@ -84,7 +84,11 @@ clock.setSingleLine(true); clock.setHorizontallyScrolling(true); clock.setGravit
         LocalDateTime now = LocalDateTime.now();
         clock.setText(now.format(DateTimeFormatter.ofPattern(LauncherSettings.use24h(this) ? "HH:mm" : "h:mm")));
         date.setText(DAYS[now.getDayOfWeek().getValue() % 7] + ", " + now.getDayOfMonth() + " " + MON[now.getMonthValue() - 1] + " " + now.getYear());
-        try {
+        // JAKIM's Hijri date (same as the home screen) when cached; Android's Umm al-Qura only as a fallback.
+        String jakim = PrayerPanel.cachedHijri(this, LauncherSettings.zone(this), now.toLocalDate());
+        if (jakim != null) {
+            hijri.setText("🌙 " + (jakim.endsWith("H") ? jakim.substring(0, jakim.length() - 1) : jakim));
+        } else try {
             HijrahDate hd = HijrahDate.from(now);
             hijri.setText("🌙 " + hd.get(ChronoField.DAY_OF_MONTH) + " " + HM[hd.get(ChronoField.MONTH_OF_YEAR) - 1] + " " + hd.get(ChronoField.YEAR));
         } catch (Exception e) { hijri.setText(""); }
